@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: survey-line-portal
+    runtime: docker
+    plan: free
+    envVars:
+      - key: PROXY_KEY
+        value: "444777444"
