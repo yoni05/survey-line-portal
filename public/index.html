@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html dir="rtl" lang="he">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>מערכת ניהול קו סקרים</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, sans-serif; }
+    body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #0f172a; color: #f8fafc; overflow: hidden; }
+    .gate { position: fixed; inset: 0; display: grid; place-items: center; background: #f1f5f9; color: #0f172a; z-index: 10; }
+    .gate-card { width: 92%; max-width: 380px; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; }
+    .gate-card h2 { margin: 0 0 6px; font-size: 20px; }
+    .gate-card p { margin: 0 0 16px; font-size: 13px; color: #64748b; }
+    .gate-card input { width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; direction: ltr; }
+    .gate-card button { width: 100%; margin-top: 12px; padding: 10px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-weight: 700; cursor: pointer; }
+    .bar { display: flex; gap: 6px; padding: 8px 12px; background: #1e293b; border-bottom: 1px solid #334155; align-items: center; }
+    .bar button { padding: 7px 11px; border: none; border-radius: 6px; background: #334155; color: #fff; cursor: pointer; font-weight: 600; }
+    .bar button.go { background: #2563eb; }
+    .bar input { flex: 1; padding: 8px 12px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #fff; direction: ltr; font-size: 14px; }
+    .status { font-size: 12px; padding: 4px 10px; border-radius: 99px; background: #334155; white-space: nowrap; }
+    .status.ok { background: #14532d; color: #86efac; }
+    .status.err { background: #7f1d1d; color: #fca5a5; }
+    .stage { flex: 1; display: grid; place-items: center; padding: 8px; overflow: hidden; }
+    canvas { max-width: 100%; max-height: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 8px; outline: none; cursor: pointer; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="gate" class="gate">
+    <div class="gate-card">
+      <h2>מערכת ניהול קו סקרים</h2>
+      <p>הזן קוד מנהל לכניסה לדוחות הסקר.</p>
+      <form id="gateForm">
+        <input id="gateKey" type="password" placeholder="קוד גישה" required />
+        <button type="submit">כניסה</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="bar">
+    <button id="backBtn">→</button>
+    <button id="fwdBtn">←</button>
+    <button id="reloadBtn">↻</button>
+    <input id="urlInput" type="text" placeholder="הקלד כתובת או חיפוש..." />
+    <button id="goBtn" class="go">עבור</button>
+    <span id="status" class="status">ממתין...</span>
+  </div>
+  <div class="stage">
+    <canvas id="screen" width="1280" height="720" tabindex="0"></canvas>
+  </div>
+
+  <script>
+    const XOR_BYTE = 0x5a;
+    const canvas = document.getElementById("screen");
+    const ctx = canvas.getContext("2d");
+    const urlInput = document.getElementById("urlInput");
+    const statusEl = document.getElementById("status");
+    const gate = document.getElementById("gate");
+    let ws = null;
+    let lastBlobUrl = null;
+
+    function connect(key) {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(proto + "//" + location.host + "/ws?k=" + encodeURIComponent(key));
+      ws.binaryType = "arraybuffer";
+      ws.onmessage = (event) => {
+        if (typeof event.data === "string") {
+          const msg = JSON.parse(event.data);
+          if (msg.type === "url" && document.activeElement !== urlInput) urlInput.value = msg.url;
+          if (msg.type === "status") {
+            gate.classList.add("hidden");
+            statusEl.textContent = msg.text;
+            statusEl.className = msg.text === "מחובר" ? "status ok" : "status";
+          }
+          if (msg.type === "error") {
+            statusEl.textContent = msg.message;
+            statusEl.className = "status err";
+            gate.classList.remove("hidden");
+          }
+          return;
+        }
+        const bytes = new Uint8Array(event.data);
+        for (let i = 0; i < bytes.length; i++) bytes[i] ^= XOR_BYTE;
+        const imgUrl = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+        const img = new Image();
+        img.onload = () => {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
+          lastBlobUrl = imgUrl;
+        };
+        img.src = imgUrl;
+      };
+      ws.onclose = () => {
+        statusEl.textContent = "מנותק";
+        statusEl.className = "status err";
+      };
+    }
+
+    document.getElementById("gateForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      connect(document.getElementById("gateKey").value.trim());
+    });
+
+    function send(obj) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); }
+    document.getElementById("goBtn").onclick = () => { send({ type: "goto", url: urlInput.value }); canvas.focus(); };
+    urlInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { send({ type: "goto", url: urlInput.value }); canvas.focus(); } });
+    document.getElementById("backBtn").onclick = () => send({ type: "back" });
+    document.getElementById("fwdBtn").onclick = () => send({ type: "forward" });
+    document.getElementById("reloadBtn").onclick = () => send({ type: "reload" });
+
+    canvas.addEventListener("click", (e) => {
+      canvas.focus();
+      const r = canvas.getBoundingClientRect();
+      send({ type: "click", x: Math.round((e.clientX - r.left) * (canvas.width / r.width)), y: Math.round((e.clientY - r.top) * (canvas.height / r.height)) });
+    });
+    canvas.addEventListener("wheel", (e) => { e.preventDefault(); send({ type: "wheel", dx: e.deltaX, dy: e.deltaY }); }, { passive: false });
+
+    const SPECIAL = new Set(["Enter","Backspace","Tab","Escape","Delete","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"]);
+    canvas.addEventListener("keydown", (e) => {
+      if (e.ctrlKey || e.metaKey) return;
+      if (SPECIAL.has(e.key)) { e.preventDefault(); send({ type: "key", key: e.key }); }
+      else if (e.key.length === 1) { e.preventDefault(); send({ type: "type", text: e.key }); }
+    });
+    canvas.addEventListener("paste", (e) => {
+      const t = (e.clipboardData || window.clipboardData).getData("text");
+      if (t) { e.preventDefault(); send({ type: "type", text: t }); }
+    });
+  </script>
+</body>
+</html>
